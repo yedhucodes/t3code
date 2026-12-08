@@ -152,4 +152,16 @@ describe("file save sessions", () => {
     expect(h.writes()).toEqual([[target, "pending edit"]]);
     expect(h.onPendingChange).toHaveBeenLastCalledWith("file.txt", false);
   });
+
+  it("flushes pending edits immediately when flush is called", async () => {
+    using h = setup();
+    h.sessions.acquire(target, h.onPendingChange);
+    h.sessions.change(target, "immediate save");
+    expect(h.persist).not.toHaveBeenCalled();
+
+    expect(h.sessions.flush(target)).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.writes()).toEqual([[target, "immediate save"]]);
+    expect(h.onPendingChange).toHaveBeenLastCalledWith("file.txt", false);
+  });
 });

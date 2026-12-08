@@ -5,6 +5,7 @@ import { type AppModelOption } from "../../modelSelection";
 import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
+import { AgentBucketsPopover } from "./AgentBucketsPopover";
 import { ComposerControl } from "./ComposerControl";
 import {
   ComposerFooterModeControls,
@@ -266,6 +267,15 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       {composerModelPicker}
+      <AgentBucketsPopover
+        environmentId={environmentId}
+        providerInstanceEntries={providerInstanceEntries}
+        modelOptionsByInstance={modelOptionsByInstance}
+        selectedModelSelection={selectedModelSelection}
+        onProviderModelSelect={onProviderModelSelect}
+        size={controlSize}
+        disabled={providerCatalogPending || isSendBusy}
+      />
 
       <>
         {restingBlockDefs.map((def, index) => {

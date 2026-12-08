@@ -164,6 +164,13 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       const session = sessions.get(fileSaveKey(target));
       if (session && session.leases > 0) session.coordinator.change(contents);
     },
+    /** Immediately flushes any pending debounced write for an open file. */
+    flush(target: FileSaveTarget): boolean {
+      const session = sessions.get(fileSaveKey(target));
+      if (!session || session.leases <= 0) return false;
+      session.coordinator.flush();
+      return true;
+    },
   };
 }
 
@@ -223,4 +230,8 @@ export function useFileSaveSession(
 
 export function changeFileSaveSession(target: FileSaveTarget, contents: string): void {
   fileSaveSessions.change(target, contents);
+}
+
+export function flushFileSaveSession(target: FileSaveTarget): boolean {
+  return fileSaveSessions.flush(target);
 }

@@ -1238,6 +1238,49 @@ export const WorktreeCleanup = Schema.NullOr(
 );
 export type WorktreeCleanup = typeof WorktreeCleanup.Type;
 
+export const AgentBucketId = TrimmedNonEmptyString;
+export type AgentBucketId = typeof AgentBucketId.Type;
+
+export const AgentBucket = Schema.Struct({
+  id: AgentBucketId,
+  name: TrimmedNonEmptyString,
+  description: Schema.optionalKey(TrimmedString),
+  builtIn: Schema.optionalKey(Schema.Boolean),
+  modelSelection: Schema.NullOr(ModelSelection),
+});
+export type AgentBucket = typeof AgentBucket.Type;
+
+export const DEFAULT_AGENT_BUCKETS: ReadonlyArray<AgentBucket> = [
+  {
+    id: "planning",
+    name: "Planning",
+    description: "Architecture, specs & task breakdown",
+    builtIn: true,
+    modelSelection: null,
+  },
+  {
+    id: "coding",
+    name: "Coding",
+    description: "Implementation & refactoring",
+    builtIn: true,
+    modelSelection: null,
+  },
+  {
+    id: "testing",
+    name: "Testing",
+    description: "Unit, integration & browser tests",
+    builtIn: true,
+    modelSelection: null,
+  },
+  {
+    id: "qa",
+    name: "QA",
+    description: "Code review, edge cases & verification",
+    builtIn: true,
+    modelSelection: null,
+  },
+];
+
 export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "worktreeCleanup",
   "defaultModelSelection",
@@ -1268,6 +1311,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "speechProjectCustomWords",
   "mcpServers",
   "disabledSkills",
+  "agentBuckets",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1312,6 +1356,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
+  agentBuckets: Schema.optionalKey(Schema.Array(AgentBucket)),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1517,6 +1562,9 @@ export const ServerSettings = Schema.Struct({
   ),
   fallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  agentBuckets: Schema.Array(AgentBucket).pipe(
+    Schema.withDecodingDefault(Effect.succeed([...DEFAULT_AGENT_BUCKETS])),
   ),
   defaultRuntimeMode: RuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
@@ -2233,6 +2281,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  agentBuckets: Schema.optionalKey(Schema.Array(AgentBucket)),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(

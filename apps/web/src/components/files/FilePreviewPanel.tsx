@@ -145,7 +145,21 @@ import {
   workspaceAssetResource,
 } from "./filePreviewMode";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
-import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
+import {
+  changeFileSaveSession,
+  flushFileSaveSession,
+  useFileSaveSession,
+} from "./fileSaveSessions";
+import { EditorStatusBar } from "./EditorStatusBar";
+import { GoToLineDialog } from "./GoToLineDialog";
+import {
+  computeAutoIndentOnEnter,
+  computeCursorStatus,
+  computeFoldRanges,
+  findAllOccurrences,
+  findNextOccurrence,
+  type CursorStatus,
+} from "./editorErgonomics";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import {
   getOptimisticProjectFileQueryData,
@@ -936,6 +950,7 @@ interface EditableFileSurfaceProps {
   wordWrap: boolean;
   onPostRender: FilePostRender;
   onPendingChange: (relativePath: string, pending: boolean) => void;
+  pendingSave?: boolean;
   onEditorChange: (editor: FileEditor | null) => void;
 }
 
@@ -956,6 +971,7 @@ function EditableFileSurface({
   wordWrap,
   onPostRender,
   onPendingChange,
+  pendingSave = false,
   onEditorChange,
 }: EditableFileSurfaceProps) {
   const diffThemeName = useDiffThemeName(resolvedTheme);
@@ -1004,10 +1020,34 @@ function EditableFileSurface({
   const { ready: editable, onPostRender: onEditablePostRender } =
     useEditableAfterHighlight(externalFile);
   const editorRef = useRef<FileEditor | null>(null);
+  const [goToLineOpen, setGoToLineOpen] = useState(false);
+  const activeContents = editedContents ?? externalFile.contents;
+  const [cursorStatus, setCursorStatus] = useState<CursorStatus>(() =>
+    computeCursorStatus(activeContents, undefined),
+  );
+  const foldRanges = computeFoldRanges(activeContents);
+
+  const syncCursorStatus = useStableCallback((editor: FileEditor | null = editorRef.current) => {
+    if (!editor) return;
+    setCursorStatus(computeCursorStatus(editor.getText(), editor.getViewState().selections));
+  });
+
+  const jumpToLine = useStableCallback((lineNumber: number, character: number = 0) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    setGoToLineOpen(false);
+    editor.focus({ lineNumber, character });
+    syncCursorStatus(editor);
+  });
+
   const editorOptions: EditorOptions<"file", FileCommentAnnotationGroup, undefined> = {
+    matchBrackets: true,
+    autoSurround: "default",
+    searchPanel: "editor",
     onAttach: (editor) => {
       editorRef.current = editor;
       onEditorChange(editor);
+      syncCursorStatus(editor);
     },
     onComplete: () => {
       editorRef.current = null;
@@ -1034,6 +1074,7 @@ function EditableFileSurface({
     setEditedContents(file.contents);
     setProjectFileQueryData(environmentId, cwd, relativePath, file.contents);
     changeFileSaveSession(saveTarget, file.contents);
+    setCursorStatus(computeCursorStatus(file.contents, editor.getViewState().selections));
     if (!nextLineAnnotations) return;
     const remapped = remapFileCommentAnnotations(nextLineAnnotations);
     // The editor hands back the array it was given until an edit moves an annotation.
@@ -1175,71 +1216,170 @@ function EditableFileSurface({
     });
   };
 
+  const handleEditorKeyDownCapture = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || hasOpenCommentForm) return;
+    const editor = editorRef.current;
+    if (!editor) return;
+
+    const mod = event.metaKey || event.ctrlKey;
+    const lowerKey = event.key.toLowerCase();
+
+    if (mod && !event.altKey && !event.shiftKey && lowerKey === "s") {
+      event.preventDefault();
+      event.stopPropagation();
+      flushFileSaveSession(saveTarget);
+      return;
+    }
+
+    if (mod && !event.altKey && !event.shiftKey && lowerKey === "g") {
+      event.preventDefault();
+      event.stopPropagation();
+      setGoToLineOpen(true);
+      return;
+    }
+
+    if (mod && !event.altKey && !event.shiftKey && lowerKey === "d") {
+      const selections = editor.getViewState().selections ?? [];
+      const next = findNextOccurrence(editor.getText(), selections);
+      if (next) {
+        event.preventDefault();
+        event.stopPropagation();
+        editor.setSelections(next);
+        syncCursorStatus(editor);
+      }
+      return;
+    }
+
+    if (mod && !event.altKey && event.shiftKey && lowerKey === "l") {
+      const primary = editor.getViewState().selections?.at(-1);
+      if (!primary) return;
+      const all = findAllOccurrences(editor.getText(), primary);
+      if (all) {
+        event.preventDefault();
+        event.stopPropagation();
+        editor.setSelections(all);
+        syncCursorStatus(editor);
+      }
+      return;
+    }
+
+    if (event.key === "Enter" && !mod && !event.altKey && !event.shiftKey && !goToLineOpen) {
+      const inFormField = event.nativeEvent
+        .composedPath()
+        .some(
+          (node) =>
+            node instanceof HTMLElement &&
+            (node.tagName === "INPUT" || node.tagName === "TEXTAREA" || node.tagName === "SELECT"),
+        );
+      if (inFormField) return;
+      const selections = editor.getViewState().selections ?? [];
+      const indentResult = computeAutoIndentOnEnter(editor.getText(), selections, 2);
+      if (indentResult) {
+        event.preventDefault();
+        event.stopPropagation();
+        editor.applyEdits(indentResult.edits);
+        editor.setSelections(indentResult.nextSelections);
+        syncCursorStatus(editor);
+      }
+    }
+  };
+
   return (
     <EditProvider createEditor={createFileEditor}>
-      <div ref={surfaceRef} className="flex min-h-0 flex-1">
-        <Virtualizer
-          className="file-preview-virtualizer min-h-0 flex-1 overflow-auto"
-          config={{
-            overscrollSize: 600,
-            intersectionObserverMargin: 1200,
-          }}
-        >
-          <File<FileCommentAnnotationGroup>
-            file={externalFile}
-            edit={editable}
-            editorOptions={editorOptions}
-            onEditChange={handleEditChange}
-            options={{
-              disableFileHeader: true,
-              enableGutterUtility: !hasOpenCommentForm,
-              enableLineSelection: !hasOpenCommentForm,
-              onGutterUtilityClick: setSelectedRange,
-              onLineSelectionChange: setSelectedRange,
-              onLineSelectionEnd: handleLineSelectionEnd,
-              overflow: wordWrap ? "wrap" : "scroll",
-              theme: diffThemeName,
-              preferredHighlighter: PREFERRED_HIGHLIGHTER,
-              themeType: resolvedTheme,
-              unsafeCSS: FILE_LINK_REVEAL_UNSAFE_CSS,
-              onPostRender: handlePostRender,
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {goToLineOpen ? (
+          <GoToLineDialog
+            totalLines={cursorStatus.totalLines}
+            currentLine={cursorStatus.line}
+            onSubmit={jumpToLine}
+            onClose={() => {
+              setGoToLineOpen(false);
+              editorRef.current?.focus({ preventScroll: true });
             }}
-            selectedLines={selectedRange}
-            lineAnnotations={lineAnnotations}
-            renderAnnotation={(annotation) => {
-              // Sent comments stay annotated so a failed send can restore them at remapped lines.
-              const entries = promptFileCommentEntries(
-                annotation.metadata.entries,
-                promptCommentIds,
-              );
-              if (entries.length === 0) return null;
-              return (
-                <div className="py-1">
-                  {entries.map((entry) => (
-                    <DiffCommentAnnotation
-                      key={entry.id}
-                      environmentId={environmentId}
-                      projectId={projectId}
-                      ownerKey={JSON.stringify([
-                        environmentId,
-                        composerDraftTarget,
-                        relativePath,
-                        entry.id,
-                      ])}
-                      kind={entry.kind}
-                      rangeLabel={formatFileCommentRange(entry.startLine, entry.endLine, messages)}
-                      text={entry.text}
-                      onCancel={() => removeAnnotationEntry(entry.id)}
-                      onComment={(text) => submitAnnotationEntry(entry.id, text)}
-                      onDelete={() => removeAnnotationEntry(entry.id)}
-                    />
-                  ))}
-                </div>
-              );
-            }}
-            className="min-h-full"
           />
-        </Virtualizer>
+        ) : null}
+        <div
+          ref={surfaceRef}
+          className="flex min-h-0 flex-1"
+          onKeyDownCapture={handleEditorKeyDownCapture}
+          onKeyUpCapture={() => syncCursorStatus()}
+          onMouseUpCapture={() => syncCursorStatus()}
+        >
+          <Virtualizer
+            className="file-preview-virtualizer min-h-0 flex-1 overflow-auto"
+            config={{
+              overscrollSize: 600,
+              intersectionObserverMargin: 1200,
+            }}
+          >
+            <File<FileCommentAnnotationGroup>
+              file={externalFile}
+              edit={editable}
+              editorOptions={editorOptions}
+              onEditChange={handleEditChange}
+              options={{
+                disableFileHeader: true,
+                enableGutterUtility: !hasOpenCommentForm,
+                enableLineSelection: !hasOpenCommentForm,
+                onGutterUtilityClick: setSelectedRange,
+                onLineSelectionChange: setSelectedRange,
+                onLineSelectionEnd: handleLineSelectionEnd,
+                overflow: wordWrap ? "wrap" : "scroll",
+                theme: diffThemeName,
+                preferredHighlighter: PREFERRED_HIGHLIGHTER,
+                themeType: resolvedTheme,
+                unsafeCSS: FILE_LINK_REVEAL_UNSAFE_CSS,
+                onPostRender: handlePostRender,
+              }}
+              selectedLines={selectedRange}
+              lineAnnotations={lineAnnotations}
+              renderAnnotation={(annotation) => {
+                // Sent comments stay annotated so a failed send can restore them at remapped lines.
+                const entries = promptFileCommentEntries(
+                  annotation.metadata.entries,
+                  promptCommentIds,
+                );
+                if (entries.length === 0) return null;
+                return (
+                  <div className="py-1">
+                    {entries.map((entry) => (
+                      <DiffCommentAnnotation
+                        key={entry.id}
+                        environmentId={environmentId}
+                        projectId={projectId}
+                        ownerKey={JSON.stringify([
+                          environmentId,
+                          composerDraftTarget,
+                          relativePath,
+                          entry.id,
+                        ])}
+                        kind={entry.kind}
+                        rangeLabel={formatFileCommentRange(
+                          entry.startLine,
+                          entry.endLine,
+                          messages,
+                        )}
+                        text={entry.text}
+                        onCancel={() => removeAnnotationEntry(entry.id)}
+                        onComment={(text) => submitAnnotationEntry(entry.id, text)}
+                        onDelete={() => removeAnnotationEntry(entry.id)}
+                      />
+                    ))}
+                  </div>
+                );
+              }}
+              className="min-h-full"
+            />
+          </Virtualizer>
+        </div>
+        <EditorStatusBar
+          fileName={relativePath}
+          cursorStatus={cursorStatus}
+          pendingSave={pendingSave}
+          foldRanges={foldRanges}
+          onOpenGoToLine={() => setGoToLineOpen(true)}
+          onJumpToLine={jumpToLine}
+        />
       </div>
     </EditProvider>
   );
@@ -2067,6 +2207,7 @@ function FilePreviewPanelContent({
                   wordWrap={wordWrap}
                   onPostRender={fileLineReveal("virtualizer")}
                   onPendingChange={handlePendingChange}
+                  pendingSave={selectedFilePending}
                   onEditorChange={handleEditorChangeStable}
                 />
               </DiffWorkerPoolProvider>
